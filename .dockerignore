@@ -1,0 +1,23 @@
+# Build context: keeps local artifacts, secrets and repository tooling out of the image
+.git
+.agents
+.forgejo
+.github
+.vscode
+
+node_modules
+.next
+out
+coverage
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+
+**/.env*
+**/*.pem
+**/*.key
+
+docs
+*.md
+Dockerfile
+.dockerignore

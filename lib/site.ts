@@ -1,0 +1,11 @@
+export const site = {
+  name: "JT Technology",
+  shortName: "JTT",
+  slogan: "Think Smarter. Build Better.",
+  description:
+    "We design and build reliable, scalable and evolvable software for real business problems through structured engineering.",
+  contact: {
+    email: "justhinktechnology@gmail.com",
+    whatsapp: "https://wa.me/5511996556155",
+  },
+} as const;

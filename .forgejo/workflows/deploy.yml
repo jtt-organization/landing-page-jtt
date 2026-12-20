@@ -1,0 +1,83 @@
+# Deploy workflow: verifies main and publishes the production image to the Forgejo registry
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: docker
+    container:
+      image: node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+    timeout-minutes: 20
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+      # `npm run lint` is not part of this workflow.
+      - name: Type check
+        run: npx next typegen && npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+
+  # A fresh container keeps the registry token away from anything the dependencies left behind.
+  # The server learns about the new image from a Forgejo package webhook; this job never connects to it.
+  image:
+    needs: verify
+    runs-on: docker
+    container:
+      image: docker:29-cli@sha256:eade43d42d61395f3378ab33afb671f8f31cdc1429a525341911346348173c35
+    timeout-minutes: 30
+    env:
+      DOCKER_HOST: ${{ vars.CI_DOCKER_HOST || 'tcp://docker-in-docker:2375' }}
+      REGISTRY: git.jttechnology.com.br
+      IMAGE: git.jttechnology.com.br/jtt/landing-page-jtt
+    steps:
+      # Fetches the triggering commit with git only, so this job needs no Node and installs no
+      # packages. The token goes in through the environment for this one command and is never
+      # written to .git/config.
+      - name: Fetch source
+        shell: sh
+        env:
+          GIT_AUTH_TOKEN: ${{ github.token }}
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          auth=$(printf 'x-access-token:%s' "$GIT_AUTH_TOKEN" | base64 | tr -d '\n')
+          git init --quiet .
+          GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader \
+            GIT_CONFIG_VALUE_0="Authorization: basic $auth" \
+            git fetch --quiet --no-tags --depth=1 "$SOURCE_URL" "$COMMIT_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$COMMIT_SHA"
+
+      # Plain image manifest, with no provenance or SBOM attestations next to it
+      - name: Build image
+        shell: sh
+        run: |
+          docker build --pull --provenance=false --sbom=false \
+            --tag "$IMAGE:$GITHUB_SHA" --tag "$IMAGE:latest" .
+
+      - name: Push image
+        shell: sh
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: sh .forgejo/scripts/publish-image.sh
